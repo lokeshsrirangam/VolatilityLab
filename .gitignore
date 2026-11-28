@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+frontend/node_modules/
+frontend/dist/
+.env
+.env.*
+!.env.example
+
+# Local market datasets, generated features, and virtual paper-trading state.
+# These are large, provider-licensed, or machine-specific artifacts; keep them local.
+/data/raw/
+/data/processed/
+/data/features/
+/data/paper_trading/

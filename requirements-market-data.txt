@@ -1,0 +1,2 @@
+# Optional vendor SDK; install only after obtaining the vendor's account/API docs.
+truedata>=7.0.1

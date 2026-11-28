@@ -1,0 +1,35 @@
+
+# Data handling
+numpy
+pandas
+pyarrow
+
+# Market data
+yfinance
+requests
+
+# Visualization
+matplotlib
+plotly
+
+# Financial mathematics
+scipy
+QuantLib
+
+# Time-series analysis
+statsmodels
+arch
+
+# Machine learning
+scikit-learn
+xgboost
+
+# Research environment
+jupyterlab
+ipykernel
+
+# Configuration and testing
+python-dotenv
+pytest
+fastapi
+uvicorn[standard]
