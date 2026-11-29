@@ -97,7 +97,7 @@ async def app_lifespan(application):
 app = FastAPI(title="VolatilityLab Research API", version="1.0.0",
               description="Saved research views and isolated virtual paper trading. No real-order endpoints.",
               lifespan=app_lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"] + [origin.strip() for origin in os.environ.get("CORS_ORIGINS", "").split(",") if origin.strip()],
                    allow_methods=["GET", "POST"], allow_headers=["*"])
 
 from backend.app.services.workspaces import create_upload, list_workspaces, workspace_info, validate_mapping, MAX_UPLOAD_BYTES
