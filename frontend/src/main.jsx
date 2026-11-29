@@ -2,6 +2,7 @@ import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } 
 import { createRoot } from 'react-dom/client';
 import { forecastTraces, smileTraces } from './chartUtils';
 import { HERO_SLIDES, wrapCarouselIndex } from './carouselData';
+import { researchDestination } from './dashboardRouting';
 import './style.css';
 
 const API='/api';
@@ -60,7 +61,7 @@ function DataTable({rows,columns,limit=12}) {
   return <div className="table-block"><div className="table-wrap"><table><thead><tr>{cols.map(c=><th key={c} scope="col"><button className="sort-button" title={`Sort by ${c.replaceAll('_',' ')}`} onClick={()=>{setSort(old=>({key:c,direction:old.key===c?-old.direction:1}));setPage(0)}}>{c.replaceAll('_',' ')}{sort.key===c&&(sort.direction===1?' ↑':' ↓')}</button></th>)}</tr></thead><tbody>{shown.map((row,i)=><tr key={row.id||row.timestamp||row.date||row.forecast_date||`${start+i}`}>{cols.map(c=><td key={c} title={String(row[c]??'—')}>{typeof row[c]==='number'?row[c].toLocaleString(undefined,{maximumFractionDigits:3}):String(row[c]??'—')}</td>)}</tr>)}</tbody></table></div><div className="table-footer"><span>{start+1}–{Math.min(start+limit,sorted.length)} of {sorted.length.toLocaleString()} rows</span><div><button disabled={page===0} onClick={()=>setPage(x=>Math.max(0,x-1))}>Previous</button><button disabled={page+1>=pages} onClick={()=>setPage(x=>Math.min(pages-1,x+1))}>Next</button></div></div></div>;
 }
 function Metric({label,value,sub}) {return <div className="metric"><span>{label}</span><strong>{value??'—'}</strong>{sub&&<small>{sub}</small>}</div>}
-const NAV_GROUPS=[{label:'Overview',items:[['overview','Dashboard','⌂']]},{label:'Market research',items:[['markets','Market & Options','◫'],['volatility','Volatility Models','⌁'],['alpha','Alpha Research','↗'],['historical','Historical Research','◷']]},{label:'Strategy research',items:[['backtest','Strategy Backtesting','▤'],['robustness','Strategy Robustness','⌗'],['optimization','Portfolio Optimisation','◈']]},{label:'Trading',items:[['paper','Paper Trading','◉'],['provider','Provider Health','◌']]},{label:'Data',items:[['workspace','Data Workspace','⇧'],['quality','Data Quality','▦']]}];
+const NAV_GROUPS=[{label:'Overview',items:[['overview','Dashboard','⌂']]},{label:'Market research',items:[['markets','Market & Options','◫'],['volatility','Volatility Models','⌁'],['alpha','Alpha Research','↗'],['historical','Historical Research','◷']]},{label:'Strategy research',items:[['backtest','Strategy Backtesting','▤'],['robustness','Strategy Robustness','⌗'],['portfolio','Portfolio Risk','⚖'],['optimization','Portfolio Optimisation','◈']]},{label:'Trading',items:[['paper','Paper Trading','◉'],['provider','Provider Health','◌']]},{label:'Data',items:[['workspace','Data Workspace','⇧'],['quality','Data Quality','▦']]}];
 const NAV=NAV_GROUPS.flatMap(group=>group.items);
 function FinancialCarousel({onNavigate}){
   const [index,setIndex]=useState(0),[userPaused,setUserPaused]=useState(false),[hovered,setHovered]=useState(false),[focused,setFocused]=useState(false);
@@ -209,6 +210,7 @@ function HistoricalResearch(){
  const openRun=async(id)=>{setSelectedRun(id);setError('');try{const out=await getJSON(`/research/runs/${id}?options_dataset_id=${optionsId}&include_data=true`);setResult(out);setChartHorizon(out.run?.horizons_requested?.[0]||1);}catch(e){setError(e.message)}};
  useEffect(()=>{if(selectedRun&&optionsId&&result?.run?.options_dataset_id!==optionsId){openRun(selectedRun)}},[optionsId]);
  if(catalogLoading)return <Loading/>;if(catalogError)return <Failure message={catalogError}/>;
+ if(history.error)return <Failure message={history.error}/>;
  const runData=result?.run?.validation||{};const forecasts=result?.forecasts||[];const horizonRows=forecasts.filter(x=>Number(x.horizon_days)===chartHorizon);const modelsInResults=[...new Set(horizonRows.map(x=>x.model))];
  const traces=modelsInResults.map((model,i)=>{const rows=horizonRows.filter(x=>x.model===model).sort((a,b)=>new Date(a.forecast_date)-new Date(b.forecast_date));return {x:rows.map(x=>x.forecast_date),y:rows.map(x=>x.forecast_volatility),mode:'lines+markers',name:model,line:{color:['#07856f','#4263eb','#7950f2','#b77810'][i%4]}}});
  if(horizonRows.length){const actual=[...new Map(horizonRows.map(x=>[x.forecast_date,x])).values()];traces.unshift({x:actual.map(x=>x.realized_end_date),y:actual.map(x=>x.realized_volatility),mode:'lines+markers',name:'Subsequently realized',line:{color:'#b77810',dash:'dot'}})}
@@ -278,6 +280,11 @@ function Overview({onNavigate}){
  const {data,error,loading}=useRequest('/overview');
  if(loading)return <Loading/>;if(error)return <Failure message={error}/>;
  const statuses=Object.entries(data.components);
+ const availableOutputs=statuses.filter(([,status])=>status==='AVAILABLE').length;
+ const hostedDataMissing=Number(data.market_data?.observations||0)===0&&Number(data.options?.clean_rows||0)===0;
+ const workspaceStatus=hostedDataMissing
+  ? 'The deployed API has no market datasets mounted: it reports 0 NIFTY observations and 0 clean option rows. Upload data in Data Workspace for isolated research, or configure persistent hosting storage to expose the project datasets.'
+  : `${availableOutputs} saved research module${availableOutputs===1?' is':'s are'} available. Historical executable options backtesting remains blocked because genuine bid/ask quotes are unavailable.`;
  return <>
   <section className="hero-showcase">
     <img src="/images/volatility-hero.webp" alt="Abstract glass ribbons and market lines in blue and violet" className="hero-art" fetchPriority="high" decoding="async"/>
@@ -288,10 +295,10 @@ function Overview({onNavigate}){
   <div className="overview-heading"><div><span className="eyebrow">MARKET PERSPECTIVES</span><h2>Ideas across markets.<br/><i>Research grounded in data.</i></h2></div><p>Visual context for the research areas in this workspace. Image slides are illustrative; analytical values are drawn from the saved datasets below.</p></div>
   <FinancialCarousel onNavigate={onNavigate}/>
   <div className="overview-section-head"><div><span className="eyebrow">YOUR WORKSPACE</span><h2>Coverage & research status</h2></div><StatusPill value="INDICATIVE ONLY"/></div>
-  <div className="overview-note"><span>Research status</span><p>Saved model outputs are available for review. Historical executable options backtesting remains blocked because genuine bid/ask quotes are unavailable.</p></div>
+  <div className={`overview-note${hostedDataMissing?' warning-box':''}`}><span>Research status</span><p>{workspaceStatus}</p></div>
   <div className="metrics-grid"><Metric label="NIFTY observations" value={data.market_data.observations.toLocaleString()} sub={`${data.market_data.start} — ${data.market_data.end}`}/><Metric label="Clean option records" value={data.options.clean_rows.toLocaleString()} sub={`${data.options.spot_overlap_sessions} sessions with spot overlap`}/><Metric label="Valid IV + Greeks" value={data.options.valid_iv_observations.toLocaleString()} sub="Observed indicative marks"/><Metric label="Expiries available" value={data.options.available_expiries}/><Metric label="Historical quote rows" value={data.options.quote_rows} sub="Bid/ask not available"/><Metric label="Execution readiness" value="Blocked" sub="Requires licensed quotes + specs"/></div>
   <div className="section-title"><div><span className="eyebrow">COMPONENT HEALTH</span><h2>Research modules</h2></div><span className="caption">Availability reflects saved files, not a claim of live model operation.</span></div>
-  <div className="status-grid">{statuses.map(([name,status])=><button className="status-card" key={name} onClick={()=>onNavigate(name.includes('alpha')?'alpha':name.includes('portfolio')?'portfolio':'volatility')}><span>{name.replaceAll('_',' ')}</span><StatusPill value={status}/><small>{name==='ml_forecast'?'Saved chronological OOS output':name==='strategies'?'Indicative historical candidates':'Saved research artifact'}</small></button>)}</div>
+  <div className="status-grid">{statuses.map(([name,status])=><button className="status-card" key={name} onClick={()=>onNavigate(researchDestination(name))}><span>{name.replaceAll('_',' ')}</span><StatusPill value={status}/><small>{name==='ml_forecast'?'Saved chronological OOS output':name==='strategies'?'Indicative historical candidates':'Saved research artifact'}</small></button>)}</div>
   <div className="grid-two"><Card title="Market data coverage"><Plot height={290} data={[{x:[data.market_data.start,data.market_data.end],y:[0,0],mode:'lines',line:{color:'#07856f',width:8},hovertemplate:'%{x}<extra>NIFTY coverage</extra>'}]} layout={{showlegend:false,yaxis:{visible:false},xaxis:{type:'date',title:'Available NIFTY feature history'}}}/></Card><Card title="Result labels"><div className="legend-list">{Object.entries(data.labels).map(([k,v])=><div key={k}><StatusPill value={k.toUpperCase()}/><span>{v}</span></div>)}</div></Card></div>
  </>
 }
@@ -314,7 +321,7 @@ function Markets(){
 
 function Volatility({horizon}){
  const comparison=useRequest(`/volatility/comparison?horizon=${horizon}`); const forecast=useRequest(`/volatility/forecasts?horizon=${horizon}&limit=900`); const regimes=useRequest('/volatility/regimes?limit=1000'); const regimeModels=useRequest(`/volatility/regime-models?horizon=${horizon}`);
- if(comparison.loading||forecast.loading||regimes.loading||regimeModels.loading)return <Loading/>; if(comparison.error)return <Failure message={comparison.error}/>;
+ if(comparison.loading||forecast.loading||regimes.loading||regimeModels.loading)return <Loading/>; if(comparison.error||forecast.error||regimes.error||regimeModels.error)return <Failure message={comparison.error||forecast.error||regimes.error||regimeModels.error}/>;
  const comp=comparison.data.data||[], f=forecast.data.data||[];
  const traces=forecastTraces(f);
  const actual=f.filter(r=>r.model==='GARCH(1,1)'&&r.realized_volatility!=null);
@@ -335,7 +342,7 @@ function Portfolio(){
  const risk=useRequest('/portfolio/risk'); const allocation=useRequest('/portfolio/allocation');
  const [form,setForm]=useState({strategy:'long_straddle',spot:23000,strike:23000,call_premium:120,put_premium:115,quantity:1,lot_size:1,implied_volatility:.2,days_to_expiry:30,put_strike:22500,short_put_strike:22800,short_call_strike:23200,call_strike:23500});
  const payoff=usePost('/strategy/payoff',form);
- if(risk.loading||allocation.loading)return <Loading/>;if(risk.error)return <Failure message={risk.error}/>;
+ if(risk.loading||allocation.loading)return <Loading/>;if(risk.error||allocation.error)return <Failure message={risk.error||allocation.error}/>;
  const change=(k,v)=>setForm(s=>({...s,[k]:k==='strategy'?v:Number(v)}));
  const scenario=risk.data.scenarios||[];const portfolioRows=scenario.filter(r=>r.row_type==='PORTFOLIO');const shocks=[...new Set(portfolioRows.map(r=>r.price_shock_pct))].sort((a,b)=>a-b);const vols=[...new Set(portfolioRows.map(r=>r.iv_shock_pp))].sort((a,b)=>a-b);const z=vols.map(v=>shocks.map(s=>{const row=portfolioRows.find(r=>r.price_shock_pct===s&&r.iv_shock_pp===v);return row?.scenario_pnl??null}));
  return <><div className="banner"><div><b>Portfolio risk and payoff research</b><span>Portfolio artifacts are illustrative. The payoff explorer uses hypothetical user-entered premiums; neither view is an executable backtest.</span></div><StatusPill value="THEORETICAL + SIMULATED"/></div>
