@@ -65,6 +65,10 @@ npm test
 npm run build
 ```
 
+## Deploy
+
+The production dashboard is served by Vercel and its FastAPI endpoints by Render. Deployment settings, health checks, and the Render free-tier data-persistence limits are documented in [DEPLOYMENT.md](DEPLOYMENT.md).
+
 ## Where things live
 
 ```text

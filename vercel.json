@@ -1,23 +1,17 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "services": {
-    "app": {
-      "root": ".",
-      "framework": "fastapi"
-    },
-    "frontend": {
-      "root": "frontend",
-      "framework": "vite"
-    }
-  },
+  "framework": "vite",
+  "installCommand": "npm ci --prefix frontend",
+  "buildCommand": "npm --prefix frontend run build",
+  "outputDirectory": "frontend/dist",
   "rewrites": [
     {
-      "source": "/api/:path*",
-      "destination": { "service": "app" }
+      "source": "/api/(.*)",
+      "destination": "https://volatilitylab-api-z9lj.onrender.com/api/$1"
     },
     {
-      "source": "/:path*",
-      "destination": { "service": "frontend" }
+      "source": "/(.*)",
+      "destination": "/index.html"
     }
   ]
 }
