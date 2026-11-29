@@ -1,2 +1,7 @@
+[project]
+name = "volatilitylab"
+version = "0.1.0"
+dependencies = ["numpy", "pandas", "pyarrow", "scipy", "fastapi", "uvicorn[standard]", "python-dotenv", "requests", "yfinance", "matplotlib", "plotly", "statsmodels", "arch", "scikit-learn", "xgboost", "QuantLib"]
+
 [tool.vercel]
 entrypoint = "backend.app.main:app"
