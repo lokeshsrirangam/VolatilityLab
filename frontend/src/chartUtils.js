@@ -15,6 +15,6 @@ export function smileTraces(rows=[]) {
   return ['CALL','PUT'].map(side=>{
     const points=rows.filter(r=>String(r.option_type).toUpperCase()===side&&r.strike!=null&&r.iv_pct!=null);
     return {x:points.map(r=>r.strike),y:points.map(r=>r.iv_pct),mode:'markers+lines',
-      name:side==='CALL'?'Call IV':'Put IV',marker:{color:side==='CALL'?'#5ea9ff':'#f0aa56',size:5},line:{width:1}};
+      name:side==='CALL'?'Call IV':'Put IV',marker:{color:side==='CALL'?'#4263eb':'#b77810',size:5},line:{width:1}};
   });
 }
