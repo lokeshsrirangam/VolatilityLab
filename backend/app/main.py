@@ -3,11 +3,11 @@ from __future__ import annotations
 
 from datetime import date
 from contextlib import asynccontextmanager
-from functools import lru_cache
 import asyncio
 import json
 import logging
 import os
+from threading import Lock
 from pathlib import Path
 
 import numpy as np
@@ -575,21 +575,93 @@ def strategy_backtest_report_export(run_id: str, options_dataset_id: str = Query
     return FileResponse(path,media_type="text/markdown",filename=f"{run_id}-report.md")
 
 
-@lru_cache(maxsize=8)
-def _csv_cached(file_name: str, modified_ns: int):
+def table(file_name: str) -> pd.DataFrame:
     path = get_dataset_file(f"data/features/{file_name}")
     if path is None:
         return pd.DataFrame()
     if path.suffix == ".parquet":
         return pd.read_parquet(path)
-    return pd.read_csv(path, low_memory=False)
+    # Do not retain whole research CSVs in a process cache. The options files
+    # are tens of megabytes and a cached DataFrame can exceed Render Free RAM.
+    return pd.read_csv(path)
 
 
-def table(file_name: str) -> pd.DataFrame:
+_FEATURE_CSV_LOCK = Lock()
+
+
+def _read_feature_csv(file_name: str, *, usecols: list[str], predicate=None) -> pd.DataFrame:
+    """Read only requested columns and filter each chunk before retaining rows."""
     path = get_dataset_file(f"data/features/{file_name}")
     if path is None:
         return pd.DataFrame()
-    return _csv_cached(file_name, path.stat().st_mtime_ns).copy()
+    if path.suffix == ".parquet":
+        frame = pd.read_parquet(path, columns=usecols)
+        return predicate(frame) if predicate else frame
+    with _FEATURE_CSV_LOCK:
+        header = pd.read_csv(path, nrows=0).columns
+        selected = [column for column in usecols if column in header]
+        if not selected:
+            return pd.DataFrame()
+        pieces = []
+        for chunk in pd.read_csv(path, usecols=selected, chunksize=4096):
+            if predicate:
+                chunk = predicate(chunk)
+            if not chunk.empty:
+                pieces.append(chunk)
+        return pd.concat(pieces, ignore_index=True) if pieces else pd.DataFrame(columns=selected)
+
+
+def _snapshot_summary(path: Path | None) -> dict:
+    """Aggregate the large chain snapshot CSV without materializing it."""
+    if path is None:
+        return {"rows": 0, "valid_iv": 0, "expiries": 0}
+    columns = ["iv_greek_status", "expiry"]
+    expiries = set()
+    rows = valid_iv = 0
+    if path.suffix == ".parquet":
+        chunks = [pd.read_parquet(path, columns=columns)]
+    else:
+        with _FEATURE_CSV_LOCK:
+            header = pd.read_csv(path, nrows=0).columns
+            selected = [column for column in columns if column in header]
+            if not selected:
+                return {"rows": 0, "valid_iv": 0, "expiries": 0}
+            chunks = pd.read_csv(path, usecols=selected, chunksize=4096)
+            for frame in chunks:
+                rows += len(frame)
+                if "iv_greek_status" in frame:
+                    valid_iv += int(frame.iv_greek_status.eq("VALID_IV_AND_GREEKS").sum())
+                if "expiry" in frame:
+                    expiries.update(frame.expiry.dropna().astype(str).unique())
+        return {"rows": rows, "valid_iv": valid_iv, "expiries": len(expiries)}
+    for frame in chunks:
+        rows += len(frame)
+        if "iv_greek_status" in frame:
+            valid_iv += int(frame.iv_greek_status.eq("VALID_IV_AND_GREEKS").sum())
+        if "expiry" in frame:
+            expiries.update(frame.expiry.dropna().astype(str).unique())
+    return {"rows": rows, "valid_iv": valid_iv, "expiries": len(expiries)}
+
+
+def _distinct_feature_values(file_name: str, columns: list[str]) -> dict[str, list[str]]:
+    """Collect small filter menus from a large CSV a chunk at a time."""
+    path = get_dataset_file(f"data/features/{file_name}")
+    values = {column: set() for column in columns}
+    if path is None:
+        return {column: [] for column in columns}
+    if path.suffix == ".parquet":
+        frame = pd.read_parquet(path, columns=columns)
+        for column in columns:
+            values[column].update(frame[column].dropna().astype(str).unique())
+    else:
+        with _FEATURE_CSV_LOCK:
+            header = pd.read_csv(path, nrows=0).columns
+            selected = [column for column in columns if column in header]
+            if selected:
+                for frame in pd.read_csv(path, usecols=selected, chunksize=4096):
+                    for column in selected:
+                        values[column].update(frame[column].dropna().astype(str).unique())
+    return {column: sorted(items) for column, items in values.items()}
 
 
 def records(frame: pd.DataFrame):
@@ -649,11 +721,10 @@ def overview():
     summary = json.loads(summary_path.read_text()) if summary_path else {}
     coverage = table("options_session_coverage.csv")
     dates = pd.to_datetime(coverage.trading_day, errors="coerce") if not coverage.empty else pd.Series(dtype="datetime64[ns]")
-    snapshots = table("options_chain_snapshots.csv")
+    snapshots_path = get_dataset_file("data/features/options_chain_snapshots.csv")
+    snapshot_stats = _snapshot_summary(snapshots_path)
     market = table("nifty_features.csv")
     market_dates = pd.to_datetime(market.Date, errors="coerce") if "Date" in market else pd.Series(dtype="datetime64[ns]")
-    valid_iv = int(snapshots.iv_greek_status.eq("VALID_IV_AND_GREEKS").sum()) if "iv_greek_status" in snapshots else 0
-    expiry_count = int(snapshots.expiry.nunique()) if "expiry" in snapshots else 0
     quote_rows = table("options_quote_quality.csv")
     genuine_quotes = int(quote_rows.loc[quote_rows.quality_reason.eq("VALID"), "rows"].sum()) if {"quality_reason","rows"}.issubset(quote_rows) else 0
     artifacts = {
@@ -669,11 +740,11 @@ def overview():
     return {
         "market_data":{"source":"nifty_features.csv", "start":str(market_dates.min().date()) if len(market_dates) and market_dates.notna().any() else None,
                        "end":str(market_dates.max().date()) if len(market_dates) and market_dates.notna().any() else None,
-                       "observations":int(len(table("nifty_features.csv")))},
+                       "observations":int(len(market))},
         "options":{"raw_rows":int(summary.get("raw_rows",0)),"clean_rows":int(summary.get("clean_rows",0)),
                    "spot_overlap_sessions":int(summary.get("options_spot_overlap_days",0)),
-                   "valid_iv_observations":valid_iv,"available_expiries":expiry_count,
-                   "indicative_snapshots":int(len(snapshots)),"quote_rows":genuine_quotes,
+                   "valid_iv_observations":snapshot_stats["valid_iv"],"available_expiries":snapshot_stats["expiries"],
+                   "indicative_snapshots":snapshot_stats["rows"],"quote_rows":genuine_quotes,
                    "bid_ask_available":genuine_quotes>0},
         "components":status,
         "readiness":{"research_dashboard":"IMPLEMENTED","historical_bid_ask":"UNAVAILABLE",
@@ -699,11 +770,10 @@ def market_prices(start: date|None=None, end: date|None=None, limit: int=Query(1
 
 @app.get("/api/options/filters")
 def option_filters():
-    df=table("options_chain_snapshots.csv")
-    if df.empty:return {"dates":[],"expiries":[],"option_types":[],"indication":"No option snapshots available"}
-    return {"dates":sorted(df.trading_day.dropna().astype(str).unique().tolist()),
-            "expiries":sorted(df.expiry.dropna().astype(str).unique().tolist()),
-            "option_types":sorted(df.option_type.dropna().astype(str).unique().tolist()),
+    filters=_distinct_feature_values("options_chain_snapshots.csv",["trading_day","expiry","option_type"])
+    return {"dates":filters["trading_day"],
+            "expiries":filters["expiry"],
+            "option_types":filters["option_type"],
             "indication":"Option closes and IV are indicative; bid/ask unavailable"}
 
 
@@ -711,19 +781,22 @@ def option_filters():
 def option_chain(day: date|None=None, expiry: date|None=None, option_type: str|None=None,
                  strike_min: float|None=None, strike_max: float|None=None,
                  limit: int=Query(1000,ge=10,le=5000)):
+    if option_type and option_type.upper() not in {"CALL","PUT"}:
+        raise HTTPException(422,"option_type must be CALL or PUT")
     if strike_min is not None and strike_max is not None and strike_min > strike_max:
         raise HTTPException(422,"strike_min must be <= strike_max")
-    df=table("options_chain_snapshots.csv")
+    def matches(frame):
+        if day and "trading_day" in frame:frame=frame[frame.trading_day.astype(str).eq(day.isoformat())]
+        if expiry and "expiry" in frame:frame=frame[pd.to_datetime(frame.expiry,errors="coerce").dt.date.eq(expiry)]
+        if option_type:frame=frame[frame.option_type.astype(str).str.upper().eq(option_type.upper())]
+        if strike_min is not None:frame=frame[pd.to_numeric(frame.strike,errors="coerce")>=strike_min]
+        if strike_max is not None:frame=frame[pd.to_numeric(frame.strike,errors="coerce")<=strike_max]
+        return frame
+    fields=["trading_day","snapshot_available_at","expiry","strike","option_type","spot_close","close","volume","open_interest","implied_volatility","delta","gamma","theta_per_calendar_day","vega_per_1pct_iv","price_type","bid","ask"]
+    df=_read_feature_csv("options_chain_snapshots.csv",usecols=fields,predicate=matches)
     if not df.empty:
-        if day:df=df[df.trading_day.astype(str).eq(day.isoformat())]
-        if expiry:df=df[pd.to_datetime(df.expiry,errors="coerce").dt.date.eq(expiry)]
-        if option_type:
-            if option_type.upper() not in {"CALL","PUT"}:raise HTTPException(422,"option_type must be CALL or PUT")
-            df=df[df.option_type.astype(str).str.upper().eq(option_type.upper())]
-        if strike_min is not None:df=df[pd.to_numeric(df.strike,errors="coerce")>=strike_min]
-        if strike_max is not None:df=df[pd.to_numeric(df.strike,errors="coerce")<=strike_max]
         df=_bounded(df,limit,"strike")
-    columns=[c for c in ["trading_day","snapshot_available_at","expiry","strike","option_type","spot_close","close","volume","open_interest","implied_volatility","delta","gamma","theta_per_calendar_day","vega_per_1pct_iv","price_type","bid","ask"] if c in df]
+    columns=[c for c in fields if c in df]
     return {"data":records(df[columns]),"label":"Indicative option candle close; not an executable quote","total_returned":len(df)}
 
 
@@ -735,15 +808,18 @@ def options_iv(day: date|None=None, expiry: date|None=None,
         raise HTTPException(422,"option_type must be CALL or PUT")
     if strike_min is not None and strike_max is not None and strike_min > strike_max:
         raise HTTPException(422,"strike_min must be <= strike_max")
-    df=table("options_volatility_analytics.csv")
+    fields=["trading_day","expiry","strike","option_type","spot_close","iv_pct","atm_iv_pct","put_25d_iv_pct","call_25d_iv_pct","put_call_25d_skew_pp","time_to_expiry_days","iv_observation_type","close"]
+    def matches(frame):
+        if day and "trading_day" in frame:frame=frame[frame.trading_day.astype(str).eq(day.isoformat())]
+        if expiry:frame=frame[pd.to_datetime(frame.expiry,errors="coerce").dt.date.eq(expiry)]
+        if option_type:frame=frame[frame.option_type.astype(str).str.upper().eq(option_type.upper())]
+        if strike_min is not None:frame=frame[pd.to_numeric(frame.strike,errors="coerce")>=strike_min]
+        if strike_max is not None:frame=frame[pd.to_numeric(frame.strike,errors="coerce")<=strike_max]
+        return frame
+    df=_read_feature_csv("options_volatility_analytics.csv",usecols=fields,predicate=matches)
     if not df.empty:
-        if day and "trading_day" in df:df=df[df.trading_day.astype(str).eq(day.isoformat())]
-        if expiry:df=df[pd.to_datetime(df.expiry,errors="coerce").dt.date.eq(expiry)]
-        if option_type:df=df[df.option_type.astype(str).str.upper().eq(option_type.upper())]
-        if strike_min is not None:df=df[pd.to_numeric(df.strike,errors="coerce")>=strike_min]
-        if strike_max is not None:df=df[pd.to_numeric(df.strike,errors="coerce")<=strike_max]
         df=_bounded(df,limit,"strike")
-    fields=[c for c in ["trading_day","expiry","strike","option_type","spot_close","iv_pct","atm_iv_pct","put_25d_iv_pct","call_25d_iv_pct","put_call_25d_skew_pp","time_to_expiry_days","iv_observation_type","close"] if c in df]
+    fields=[c for c in fields if c in df]
     return {"data":records(df[fields]),"label":"IV derived from indicative candle-close marks; unsupported points are not interpolated"}
 
 

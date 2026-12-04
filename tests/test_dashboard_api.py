@@ -1,9 +1,32 @@
 import pandas as pd
 from fastapi.testclient import TestClient
 
+from backend.app import main as dashboard
 from backend.app.main import app
 
 client = TestClient(app)
+
+
+def test_large_csv_helpers_filter_in_chunks_without_loading_unselected_columns(tmp_path, monkeypatch):
+    path = tmp_path / "large.csv"
+    pd.DataFrame({
+        "trading_day": ["2021-05-24"] * 5000 + ["2021-05-25"] * 5000,
+        "expiry": ["2021-06-03"] * 10000,
+        "option_type": ["CALL"] * 5000 + ["PUT"] * 5000,
+        "unused_payload": ["x" * 200] * 10000,
+    }).to_csv(path, index=False)
+    monkeypatch.setattr(dashboard, "get_dataset_file", lambda name: path)
+
+    selected = dashboard._read_feature_csv(
+        "options_chain_snapshots.csv",
+        usecols=["trading_day", "option_type"],
+        predicate=lambda frame: frame[frame.trading_day.eq("2021-05-25")],
+    )
+    summary = dashboard._snapshot_summary(path)
+
+    assert len(selected) == 5000
+    assert selected.option_type.eq("PUT").all()
+    assert summary == {"rows": 10000, "valid_iv": 0, "expiries": 1}
 
 
 def test_health_is_read_only_and_overview_matches_saved_outputs():
