@@ -88,7 +88,7 @@ def load_local_parquet(start_date=None,end_date=None,expiry=None,strike_min=None
     if start and end and start>end:raise ValueError("start_date must be on or before end_date")
     side=str(option_type or "ALL").upper()
     if side not in {"ALL","CALL","PUT","CE","PE"}:raise ValueError("option_type must be ALL, CALL, PUT, CE, or PE")
-    side={"CALL":"CE","PUT":"PE"}.get(side,side)
+    side={"CE":"CALL","PE":"PUT"}.get(side,side)
     if strike_min is not None and strike_max is not None and float(strike_min)>float(strike_max):raise ValueError("strike_min must not exceed strike_max")
     local_partitions=sorted(OPTIONS_ROOT.glob("expiry=*/part-*.parquet")) if OPTIONS_ROOT.is_dir() else []
     if local_partitions:
@@ -115,10 +115,13 @@ def load_local_parquet(start_date=None,end_date=None,expiry=None,strike_min=None
         if end_ts is not None:filters.append(("timestamp","<",end_ts))
         if strike_min is not None:filters.append(("strike",">=",float(strike_min)))
         if strike_max is not None:filters.append(("strike","<=",float(strike_max)))
-        if side!="ALL":filters.append(("option_type","=",side))
         table=pq.read_table(path,columns=columns,filters=filters or None)
         if not table.num_rows:continue
         rows_read+=table.num_rows;frame=table.to_pandas()
+        # Cleaned project Parquet stores canonical CALL/PUT values; older local
+        # fixtures and raw-derived partitions can still contain CE/PE.
+        frame["option_type"]=frame.option_type.astype(str).str.upper().replace({"CE":"CALL","PE":"PUT"})
+        if side!="ALL":frame=frame[frame.option_type.eq(side)]
         good=frame.ohlc_valid.fillna(False)&frame.spot_synchronized.fillna(False)&frame.close.notna()&(frame.close>0)
         rows_quality_filtered+=int((~good).sum());frame=frame.loc[good].copy()
         if frame.empty:continue

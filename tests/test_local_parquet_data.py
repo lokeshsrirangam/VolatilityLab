@@ -54,3 +54,19 @@ def test_local_adapter_rejects_future_only_spot_match(tmp_path, monkeypatch):
         assert "No options marks" in str(exc) or "No prior" in str(exc)
     else:
         raise AssertionError("Future spot print must not be used to match an options observation")
+
+
+def test_local_adapter_filters_canonical_call_put_values(tmp_path, monkeypatch):
+    _write_fixture(tmp_path, monkeypatch)
+    part = next(adapter.OPTIONS_ROOT.glob("expiry=*/part-0.parquet"))
+    frame = pd.read_parquet(part)
+    frame["option_type"] = ["CALL", "PUT", "CALL"]
+    frame.to_parquet(part, index=False)
+
+    loaded = adapter.load_local_parquet(
+        start_date="2024-12-02", end_date="2024-12-02", expiry="2024-12-05",
+        strike_min=22000, strike_max=22000, option_type="CALL", max_spot_age_seconds=90,
+    )
+
+    assert len(loaded.options) == 1
+    assert loaded.options.iloc[0].option_type == "CALL"
