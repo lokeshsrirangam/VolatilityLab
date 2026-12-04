@@ -13,7 +13,8 @@ OPTIONS_ROOT=ROOT/"data/processed/options_clean"
 SPOT_PATH=ROOT/"data/raw/index/NIFTY.parquet"
 SUMMARY_PATH=ROOT/"data/features/options_cleaning_summary.json"
 AUDIT_PATH=ROOT/"data/features/options_cleaning_audit_by_expiry.csv"
-MAX_EOD_SNAPSHOTS=1_500_000
+MAX_EOD_SNAPSHOTS=100_000
+MAX_UNSCOPED_CALENDAR_DAYS=45
 
 
 def _date(value, name):
@@ -42,6 +43,18 @@ def local_catalog():
     overlap=pd.read_csv(coverage_path) if coverage_path else pd.DataFrame()
     common=overlap[overlap.has_options.astype(bool)&overlap.has_spot.astype(bool)] if not overlap.empty else pd.DataFrame()
     shared_days=sorted(pd.to_datetime(common.trading_day,errors="coerce").dt.date.dropna().unique()) if len(common) else []
+    recommendations=[]
+    for item in manifest.get("partitions",[]):
+        if not item.get("expiry"):continue
+        first=pd.to_datetime(item.get("min_timestamp"),errors="coerce")
+        last=pd.to_datetime(item.get("max_timestamp"),errors="coerce")
+        if pd.isna(first) or pd.isna(last):continue
+        sessions=[day for day in shared_days if first.date()<=day<=last.date()]
+        if sessions:
+            recommendations.append({"expiry":item["expiry"],"start_date":str(sessions[0]),"end_date":str(sessions[-1]),
+                "overlap_sessions":len(sessions),"rows":int(item.get("rows",0))})
+    recommended=max((item for item in recommendations if item["overlap_sessions"]>=5),
+        key=lambda item:(item["end_date"],item["expiry"]),default=None)
     blocks=[]
     for day in shared_days:
         if not blocks or (day-blocks[-1][-1]).days>30:blocks.append([day])
@@ -56,6 +69,7 @@ def local_catalog():
         "overlap_end":str(common.trading_day.max()) if len(common) else None,
         "robustness_start":str(active_block[0]) if active_block else None,
         "robustness_end":str(active_block[-1]) if active_block else None,
+        "recommended_backtest":recommended,
         "options_timestamp_start":str(pd.to_datetime(audit.min_timestamp,errors="coerce").min()) if len(audit) and "min_timestamp" in audit else None,
         "options_timestamp_end":str(pd.to_datetime(audit.max_timestamp,errors="coerce").max()) if len(audit) and "max_timestamp" in audit else None,
         "spot_timestamp_start":str(spot_meta.row_group(0).column(0).statistics.min) if spot_meta.num_row_groups and spot_meta.row_group(0).column(0).statistics else None,
@@ -86,6 +100,8 @@ def load_local_parquet(start_date=None,end_date=None,expiry=None,strike_min=None
     """
     start=_date(start_date,"start_date");end=_date(end_date,"end_date")
     if start and end and start>end:raise ValueError("start_date must be on or before end_date")
+    if start and end and not expiry and (end-start).days>MAX_UNSCOPED_CALENDAR_DAYS:
+        raise ValueError(f"Select one expiry or limit an all-expiry backtest to {MAX_UNSCOPED_CALENDAR_DAYS} calendar days; broad scans can exceed the hosted service memory limit")
     side=str(option_type or "ALL").upper()
     if side not in {"ALL","CALL","PUT","CE","PE"}:raise ValueError("option_type must be ALL, CALL, PUT, CE, or PE")
     side={"CE":"CALL","PE":"PUT"}.get(side,side)
@@ -107,7 +123,7 @@ def load_local_parquet(start_date=None,end_date=None,expiry=None,strike_min=None
     end_ts=(pd.Timestamp(end.isoformat(),tz="Asia/Kolkata")+pd.Timedelta(days=1)) if end else None
     columns=["timestamp","trading_day","expiry","expiry_date","strike","option_type","close","underlying",
              "ohlc_valid","spot_synchronized","spot_age_seconds"]
-    snapshots=[];rows_read=0;rows_quality_filtered=0;files_read=[]
+    snapshots=[];snapshot_count=0;rows_read=0;rows_quality_filtered=0;files_read=[]
     for entry in entries:
         path=Path(entry["path"]) if local_partitions else get_dataset_file(entry["path"],required=True)
         filters=[]
@@ -129,10 +145,16 @@ def load_local_parquet(start_date=None,end_date=None,expiry=None,strike_min=None
         # Keep end-of-session option marks only, which is the engine's sampling basis.
         frame["session"]=pd.to_datetime(frame.trading_day,errors="coerce").dt.date
         frame=frame.sort_values("timestamp").groupby(["session","expiry_date","strike","option_type"],sort=False,as_index=False).tail(1)
-        if len(frame):snapshots.append(frame[["timestamp","expiry","expiry_date","strike","option_type","close","underlying","spot_timestamp","spot_close","spot_age_seconds"]
-            if "spot_timestamp" in frame else ["timestamp","expiry","expiry_date","strike","option_type","close","underlying","spot_age_seconds"]])
+        if len(frame):
+            selected_columns=(
+                ["timestamp","expiry","expiry_date","strike","option_type","close","underlying","spot_timestamp","spot_close","spot_age_seconds"]
+                if "spot_timestamp" in frame else
+                ["timestamp","expiry","expiry_date","strike","option_type","close","underlying","spot_age_seconds"]
+            )
+            selected=frame[selected_columns]
+            snapshots.append(selected);snapshot_count+=len(selected)
         files_read.append(entry["path"])
-        if sum(map(len,snapshots))>max_eod_snapshots:
+        if snapshot_count>max_eod_snapshots:
             raise ValueError(f"Filtered result exceeds {max_eod_snapshots:,} end-of-session contract rows; narrow the date range or select one expiry")
     if not snapshots:raise ValueError("No options marks match the selected date/expiry/strike/type filters after quality checks")
     options=pd.concat(snapshots,ignore_index=True).sort_values("timestamp").reset_index(drop=True)

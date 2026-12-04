@@ -377,8 +377,15 @@ def workspace_chain_analysis(dataset_id: str, req: ChainAnalysisRequest):
 @app.get("/api/research/datasets")
 def historical_research_datasets():
     datasets=[x for x in list_workspaces() if x.get("dataset_kind") in {"historical_options","underlying_history"}]
+    try:
+        from backend.app.services.hosted_datasets import list_hosted_references
+        datasets.extend(list_hosted_references())
+    except Exception:
+        # Keep the API usable if the public dataset manifest is temporarily
+        # unavailable; local user-uploaded workspaces remain discoverable.
+        pass
     return {"datasets":datasets,"models":list(SUPPORTED_MODELS),"horizons":list(SUPPORTED_HORIZONS),
-        "note":"Each dataset remains isolated. A run records the explicitly selected options and underlying dataset IDs and hashes."}
+        "note":"Hosted references point to the public project dataset. User uploads remain isolated in instance storage. A run records selected dataset IDs and hashes."}
 
 
 @app.post("/api/research/compatibility")

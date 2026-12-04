@@ -31,6 +31,12 @@ def load_dataset(dataset_id: str, expected_kind: str):
         raise HTTPException(422,f"Dataset {dataset_id} is {meta.get('dataset_kind')}, expected {expected_kind}")
     if meta.get("status") not in {"VALIDATED_FOR_HISTORICAL_RESEARCH"}:
         raise HTTPException(409,f"Validate {expected_kind} dataset {dataset_id} before historical research")
+    if meta.get("source_type")=="huggingface_reference":
+        from .hosted_datasets import load_hosted_dataset
+        frame,loaded_meta=load_hosted_dataset(meta)
+        meta.update(loaded_meta)
+        _write_metadata(folder,meta)
+        return frame,meta
     path=folder/"validated_dataset.parquet"
     if not path.exists():raise HTTPException(409,"Validated canonical dataset is missing; validate the upload again")
     return pd.read_parquet(path),meta

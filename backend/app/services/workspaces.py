@@ -39,7 +39,15 @@ def _dir(dataset_id):
     try: UUID(str(dataset_id))
     except ValueError as exc: raise HTTPException(404,"Unknown dataset workspace") from exc
     path=WORKSPACE_ROOT/str(dataset_id)
-    if not path.is_dir():raise HTTPException(404,"Unknown dataset workspace")
+    if not path.is_dir():
+        # Hosted Hugging Face references have stable UUIDs but no copied local
+        # source file. Create only a small per-reference metadata folder so
+        # saved run artifacts can use the same workspace-isolated layout.
+        from .hosted_datasets import hosted_reference
+        reference=hosted_reference(str(dataset_id))
+        if reference is None:raise HTTPException(404,"Unknown dataset workspace")
+        path.mkdir(parents=True,exist_ok=True)
+        _write_metadata(path,reference)
     return path
 
 
@@ -292,6 +300,11 @@ def validate_mapping(dataset_id,mapping,context):
 def workspace_info(dataset_id):
     directory=_dir(dataset_id);metadata=_metadata(directory)
     public={k:v for k,v in metadata.items() if k not in {"stored_filename"}}
+    if metadata.get("source_type")=="huggingface_reference":
+        public["columns"]=list((metadata.get("mapping") or {}).values())
+        public["preview"]=[]
+        public["suggested_mapping"]=metadata.get("mapping") or {}
+        return public
     path=directory/metadata["stored_filename"]
     columns,preview=_preview(path)
     normalized={str(c).strip().lower():c for c in columns}

@@ -70,3 +70,13 @@ def test_local_adapter_filters_canonical_call_put_values(tmp_path, monkeypatch):
 
     assert len(loaded.options) == 1
     assert loaded.options.iloc[0].option_type == "CALL"
+
+
+def test_local_adapter_rejects_broad_all_expiry_scan_before_reading_partitions():
+    try:
+        adapter.load_local_parquet(start_date="2021-05-24", end_date="2026-06-03", expiry=None)
+    except ValueError as exc:
+        assert "Select one expiry" in str(exc)
+        assert "45 calendar days" in str(exc)
+    else:
+        raise AssertionError("Unbounded all-expiry scans must be rejected before loading Parquet data")
