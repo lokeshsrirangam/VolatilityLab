@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import pandas as pd
 import pyarrow.parquet as pq
+from .dataset_files import get_dataset_file
+from .hf_dataset_manifest import partition_entries, read_manifest
 
 ROOT=Path(__file__).resolve().parents[3]
 OPTIONS_ROOT=ROOT/"data/processed/options_clean"
@@ -22,19 +24,22 @@ def _date(value, name):
 
 
 def local_catalog():
-    if not OPTIONS_ROOT.is_dir() or not SPOT_PATH.is_file():
+    manifest=read_manifest()
+    spot_path=get_dataset_file("data/raw/index/NIFTY.parquet")
+    if not manifest or not spot_path:
         return {"available":False,"reason":"Cleaned options partitions or NIFTY spot Parquet are missing."}
-    audit=pd.read_csv(AUDIT_PATH) if AUDIT_PATH.exists() else pd.DataFrame()
+    audit_path=get_dataset_file("data/features/options_cleaning_audit_by_expiry.csv")
+    summary_path=get_dataset_file("data/features/options_cleaning_summary.json")
+    coverage_path=get_dataset_file("data/features/options_session_coverage.csv")
+    audit=pd.read_csv(audit_path) if audit_path else pd.DataFrame()
     summary={}
-    if SUMMARY_PATH.exists():
+    if summary_path:
         import json
-        summary=json.loads(SUMMARY_PATH.read_text())
-    spot_meta=pq.ParquetFile(SPOT_PATH).metadata
-    spot_file=pq.ParquetFile(SPOT_PATH)
-    expiries=[]
-    if not audit.empty and "source_file" in audit:
-        expiries=sorted(Path(v).stem for v in audit.source_file.dropna().astype(str).unique())
-    overlap=pd.read_csv(ROOT/"data/features/options_session_coverage.csv")
+        summary=json.loads(summary_path.read_text())
+    spot_meta=pq.ParquetFile(spot_path).metadata
+    spot_file=pq.ParquetFile(spot_path)
+    expiries=sorted(item["expiry"] for item in manifest.get("partitions",[]) if item.get("expiry"))
+    overlap=pd.read_csv(coverage_path) if coverage_path else pd.DataFrame()
     common=overlap[overlap.has_options.astype(bool)&overlap.has_spot.astype(bool)] if not overlap.empty else pd.DataFrame()
     shared_days=sorted(pd.to_datetime(common.trading_day,errors="coerce").dt.date.dropna().unique()) if len(common) else []
     blocks=[]
@@ -42,7 +47,8 @@ def local_catalog():
         if not blocks or (day-blocks[-1][-1]).days>30:blocks.append([day])
         else:blocks[-1].append(day)
     active_block=max(blocks,key=lambda block:(len(block),block[-1])) if blocks else []
-    return {"available":True,"source":"project_cleaned_parquet","options_path":"data/processed/options_clean/",
+    return {"available":True,"source":"huggingface_cached_parquet","options_path":"data/processed/options_clean/",
+        "manifest_license":manifest.get("license"),
         "spot_path":"data/raw/index/NIFTY.parquet","expiry_count":len(expiries),"expiries":expiries,
         "clean_option_rows":int(summary.get("clean_rows",0)),"raw_rows_scanned_by_cleaner":int(summary.get("raw_rows",0)),
         "option_sessions":int(summary.get("observed_option_days",0)),"spot_options_overlap_sessions":int(len(common)),
@@ -84,19 +90,26 @@ def load_local_parquet(start_date=None,end_date=None,expiry=None,strike_min=None
     if side not in {"ALL","CALL","PUT","CE","PE"}:raise ValueError("option_type must be ALL, CALL, PUT, CE, or PE")
     side={"CALL":"CE","PUT":"PE"}.get(side,side)
     if strike_min is not None and strike_max is not None and float(strike_min)>float(strike_max):raise ValueError("strike_min must not exceed strike_max")
-    audit=pd.read_csv(AUDIT_PATH)
-    part_paths=sorted(OPTIONS_ROOT.glob("expiry=*/part-*.parquet"))
-    if expiry:
-        part_paths=[p for p in part_paths if p.parent.name.split("=",1)[-1]==str(expiry)]
-        if not part_paths:raise ValueError(f"No cleaned Parquet partition for expiry {expiry}")
-    if not part_paths:raise ValueError("No cleaned options Parquet partitions were found")
+    local_partitions=sorted(OPTIONS_ROOT.glob("expiry=*/part-*.parquet")) if OPTIONS_ROOT.is_dir() else []
+    if local_partitions:
+        entries=[{"expiry":p.parent.name.split("=",1)[-1],"path":str(p)} for p in local_partitions]
+        if expiry:
+            entries=[item for item in entries if item["expiry"]==str(expiry)]
+    else:
+        if not read_manifest():raise ValueError("Historical options manifest is unavailable; configure the public dataset or install local data")
+        entries=partition_entries(start=start,end=end,expiry=expiry)
+    if expiry and not entries:raise ValueError(f"No cleaned Parquet partition for expiry {expiry}")
+    if not entries:raise ValueError("No cleaned options Parquet partitions match the selected date range")
+    if not expiry and not start and not end:
+        raise ValueError("Select an expiry or date range so the service does not fetch the entire options archive")
     # The cleaned partitions use the IANA zone; raw spot uses fixed +05:30.
     start_ts=pd.Timestamp(start.isoformat(),tz="Asia/Kolkata") if start else None
     end_ts=(pd.Timestamp(end.isoformat(),tz="Asia/Kolkata")+pd.Timedelta(days=1)) if end else None
     columns=["timestamp","trading_day","expiry","expiry_date","strike","option_type","close","underlying",
              "ohlc_valid","spot_synchronized","spot_age_seconds"]
     snapshots=[];rows_read=0;rows_quality_filtered=0;files_read=[]
-    for path in part_paths:
+    for entry in entries:
+        path=Path(entry["path"]) if local_partitions else get_dataset_file(entry["path"],required=True)
         filters=[]
         if start_ts is not None:filters.append(("timestamp",">=",start_ts))
         if end_ts is not None:filters.append(("timestamp","<",end_ts))
@@ -115,10 +128,10 @@ def load_local_parquet(start_date=None,end_date=None,expiry=None,strike_min=None
         frame=frame.sort_values("timestamp").groupby(["session","expiry_date","strike","option_type"],sort=False,as_index=False).tail(1)
         if len(frame):snapshots.append(frame[["timestamp","expiry","expiry_date","strike","option_type","close","underlying","spot_timestamp","spot_close","spot_age_seconds"]
             if "spot_timestamp" in frame else ["timestamp","expiry","expiry_date","strike","option_type","close","underlying","spot_age_seconds"]])
-        files_read.append(path.as_posix())
+        files_read.append(entry["path"])
         if sum(map(len,snapshots))>max_eod_snapshots:
             raise ValueError(f"Filtered result exceeds {max_eod_snapshots:,} end-of-session contract rows; narrow the date range or select one expiry")
-    if not snapshots:raise ValueError("No valid end-of-session option marks match the selected date/expiry/strike/type filters")
+    if not snapshots:raise ValueError("No options marks match the selected date/expiry/strike/type filters after quality checks")
     options=pd.concat(snapshots,ignore_index=True).sort_values("timestamp").reset_index(drop=True)
     options=options.drop(columns=[c for c in ["spot_timestamp","spot_close","spot_age_seconds"] if c in options])
     options["expiry"]=options.expiry.astype(str)
@@ -130,7 +143,8 @@ def load_local_parquet(start_date=None,end_date=None,expiry=None,strike_min=None
     spot_filters=[]
     if spot_start_ts is not None:spot_filters.append(("timestamp",">=",spot_start_ts))
     if spot_end_ts is not None:spot_filters.append(("timestamp","<",spot_end_ts))
-    sp=pq.read_table(SPOT_PATH,columns=["timestamp","close","symbol"],filters=spot_filters or None).to_pandas()
+    spot_path=SPOT_PATH if SPOT_PATH.is_file() else get_dataset_file("data/raw/index/NIFTY.parquet",required=True)
+    sp=pq.read_table(spot_path,columns=["timestamp","close","symbol"],filters=spot_filters or None).to_pandas()
     sp=sp.rename(columns={"symbol":"underlying"}).dropna(subset=["timestamp","close"])
     sp["underlying"]=sp.underlying.astype(str).str.upper()
     # Synchronize each selected option snapshot only to an underlying print at
@@ -149,7 +163,7 @@ def load_local_parquet(start_date=None,end_date=None,expiry=None,strike_min=None
     options=matched.dropna(subset=["spot_timestamp","spot_close"]).copy().reset_index(drop=True)
     if options.empty:raise ValueError("No options marks have a prior NIFTY spot print within the configured age tolerance")
     options_first=pd.to_datetime(options.timestamp,utc=True).min();options_last=pd.to_datetime(options.timestamp,utc=True).max()
-    meta={"dataset_kind":"local_project_parquet","options_source":"data/processed/options_clean/",
+    meta={"dataset_kind":"local_project_parquet" if local_partitions else "huggingface_cached_parquet","options_source":"data/processed/options_clean/",
         "spot_source":"data/raw/index/NIFTY.parquet","expiry_filter":expiry,"start_date":str(start) if start else None,
         "end_date":str(end) if end else None,"strike_min":strike_min,"strike_max":strike_max,"option_type_filter":side,
         "partition_files_read":files_read,"partition_count_read":len(files_read),"option_rows_read_after_parquet_filters":int(rows_read),

@@ -61,3 +61,13 @@ To run the API locally:
 ```bash
 .venv/bin/python -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
 ```
+
+## Hosted historical dataset
+
+The backend is configured to read `lokesh7722/volatilitylab-data` from Hugging Face Datasets by exact file path. It retrieves only the feature CSV or Parquet partitions requested and caches them locally. The repository includes the cleaned NIFTY expiry partitions, NIFTY spot Parquet, saved dashboard feature outputs, a partition manifest, and a dataset card with attribution. The source declares CC-BY-NC-4.0; this data is not licensed for commercial use. Option prices are candle closes, not bid/ask quotes.
+
+Render environment settings are `VOLATILITYLAB_HF_DATASET_ID` and `VOLATILITYLAB_DATA_CACHE`. A public dataset requires no token. For a private dataset, configure `HF_TOKEN` in Render only; never set it in Vercel or commit it. `GET /api/data-status` reports dataset configuration and manifest availability without exposing credential values.
+
+The Hugging Face download cache is on Render's temporary filesystem. A service restart or sleep may require requested files to be downloaded again; no permanent storage or paid service is added. The per-user workspaces and SQLite paper-trading ledger also remain ephemeral on the Free plan.
+
+To publish updated research data, upload only `data/features/`, `data/raw/index/NIFTY.parquet`, `data/processed/options_clean/`, and the dataset card. Do not upload raw source archives, quarantined data, user workspaces, paper-trading state, `.env`, or credentials. Keep source attribution and license terms in the dataset card.

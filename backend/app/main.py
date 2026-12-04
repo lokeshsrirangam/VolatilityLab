@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FEATURES = ROOT / "data/features"
 REPORTS = ROOT / "reports"
 logger = logging.getLogger("volatilitylab.paper_refresh")
+from backend.app.services.dataset_files import dataset_status, get_dataset_file
 
 
 async def _scheduled_paper_refresh(interval_seconds):
@@ -440,12 +441,14 @@ def local_backtest_data_catalog():
 @app.post("/api/backtests/local-runs")
 def start_local_strategy_backtest(req: LocalStrategyBacktestRequest):
     try:return run_local_one(req.model_dump())
+    except FileNotFoundError as exc:raise HTTPException(503,str(exc)) from exc
     except (ValueError,KeyError) as exc:raise HTTPException(422,str(exc)) from exc
 
 
 @app.post("/api/backtests/local-compare")
 def compare_local_strategy_backtests(req: LocalStrategyBacktestCompareRequest):
     try:return run_local_compare(req.model_dump(exclude={"strategies"}),req.strategies)
+    except FileNotFoundError as exc:raise HTTPException(503,str(exc)) from exc
     except (ValueError,KeyError) as exc:raise HTTPException(422,str(exc)) from exc
 
 
@@ -463,6 +466,9 @@ def local_strategy_robustness_artifact(artifact: str):
         "selection.csv":FEATURES/"options_strategy_robustness_selection.csv",
         "regimes.csv":FEATURES/"options_strategy_robustness_regimes.csv"}
     path=files.get(artifact)
+    if path is not None and not path.is_file():
+        relative=f"reports/{path.name}" if artifact.endswith(".md") else f"data/features/{path.name}"
+        path=get_dataset_file(relative)
     if path is None or not path.is_file():raise HTTPException(404,"Robustness artifact not found; run the analysis first")
     media="text/markdown" if artifact.endswith(".md") else "text/csv"
     return FileResponse(path,media_type=media,filename=path.name)
@@ -569,10 +575,10 @@ def strategy_backtest_report_export(run_id: str, options_dataset_id: str = Query
     return FileResponse(path,media_type="text/markdown",filename=f"{run_id}-report.md")
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=8)
 def _csv_cached(file_name: str, modified_ns: int):
-    path = FEATURES / file_name
-    if not path.exists():
+    path = get_dataset_file(f"data/features/{file_name}")
+    if path is None:
         return pd.DataFrame()
     if path.suffix == ".parquet":
         return pd.read_parquet(path)
@@ -580,8 +586,8 @@ def _csv_cached(file_name: str, modified_ns: int):
 
 
 def table(file_name: str) -> pd.DataFrame:
-    path = FEATURES / file_name
-    if not path.exists():
+    path = get_dataset_file(f"data/features/{file_name}")
+    if path is None:
         return pd.DataFrame()
     return _csv_cached(file_name, path.stat().st_mtime_ns).copy()
 
@@ -620,13 +626,27 @@ def _bounded(df, limit, sort_col=None):
 
 @app.get("/api/health")
 def health():
-    return {"status":"ok", "project":"VolatilityLab", "trading_enabled":False}
+    return {"status":"ok", "project":"VolatilityLab", "trading_enabled":False,
+            "historical_dataset_configured":dataset_status()["configured"]}
+
+
+@app.get("/api/data-status")
+def data_status():
+    """Describe historical dataset wiring without exposing credentials."""
+    from backend.app.services.hf_dataset_manifest import read_manifest
+    manifest = read_manifest()
+    state = dataset_status()
+    state.update({"manifest_available":bool(manifest),
+                  "partition_count":len(manifest.get("partitions", [])),
+                  "manifest_license":manifest.get("license"),
+                  "attribution":manifest.get("attribution")})
+    return state
 
 
 @app.get("/api/overview")
 def overview():
-    summary_path = FEATURES / "options_cleaning_summary.json"
-    summary = json.loads(summary_path.read_text()) if summary_path.exists() else {}
+    summary_path = get_dataset_file("data/features/options_cleaning_summary.json")
+    summary = json.loads(summary_path.read_text()) if summary_path else {}
     coverage = table("options_session_coverage.csv")
     dates = pd.to_datetime(coverage.trading_day, errors="coerce") if not coverage.empty else pd.Series(dtype="datetime64[ns]")
     snapshots = table("options_chain_snapshots.csv")
@@ -645,7 +665,7 @@ def overview():
         "portfolio_risk": "portfolio_scenario_results.csv",
         "allocation": "portfolio_allocation_comparison.csv",
     }
-    status = {k:("AVAILABLE" if (FEATURES/v).exists() and (FEATURES/v).stat().st_size else "UNAVAILABLE") for k,v in artifacts.items()}
+    status = {k:("AVAILABLE" if (path:=get_dataset_file(f"data/features/{v}")) and path.stat().st_size else "UNAVAILABLE") for k,v in artifacts.items()}
     return {
         "market_data":{"source":"nifty_features.csv", "start":str(market_dates.min().date()) if len(market_dates) and market_dates.notna().any() else None,
                        "end":str(market_dates.max().date()) if len(market_dates) and market_dates.notna().any() else None,
@@ -893,13 +913,13 @@ def allocation_comparison():
 
 @app.get("/api/portfolio/optimization")
 def portfolio_optimization():
-    summary_path = FEATURES / "phase19_summary.json"
-    if not summary_path.exists():
+    summary_path = get_dataset_file("data/features/phase19_summary.json")
+    if not summary_path:
         return {"available": False, "label": "Phase 19 saved allocation comparison has not been generated."}
     summary = json.loads(summary_path.read_text())
     def matrix_records(filename):
-        path = FEATURES / filename
-        if not path.exists(): return []
+        path = get_dataset_file(f"data/features/{filename}")
+        if not path: return []
         frame = pd.read_csv(path)
         first = frame.columns[0]
         if first.startswith("Unnamed"):
@@ -916,8 +936,8 @@ def portfolio_optimization():
 
 @app.get("/api/data-quality")
 def data_quality(limit:int=Query(40,ge=5,le=200)):
-    summary_path=FEATURES/"options_cleaning_summary.json"
-    summary=json.loads(summary_path.read_text()) if summary_path.exists() else {}
+    summary_path=get_dataset_file("data/features/options_cleaning_summary.json")
+    summary=json.loads(summary_path.read_text()) if summary_path else {}
     quality=table("options_strategy_data_quality.csv")
     audit=table("options_cleaning_audit_by_expiry.csv")
     expiry_count=len(audit)

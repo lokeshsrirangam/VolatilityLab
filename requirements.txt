@@ -33,3 +33,5 @@ python-dotenv
 pytest
 fastapi
 uvicorn[standard]
+
+huggingface-hub>=0.27,<3

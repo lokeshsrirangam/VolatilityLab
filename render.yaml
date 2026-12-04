@@ -11,3 +11,7 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.14
+      - key: VOLATILITYLAB_HF_DATASET_ID
+        value: lokesh7722/volatilitylab-data
+      - key: VOLATILITYLAB_DATA_CACHE
+        value: /tmp/volatilitylab-dataset-cache

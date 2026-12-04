@@ -11,7 +11,7 @@ The project has grown in stages, so there are several connected parts:
 
 ## Before you start
 
-The code is in GitHub; the market data is intentionally kept on my computer. The options and spot datasets are large, and their source terms may limit redistribution. The local `data/` folder is ignored by Git. A fresh clone therefore needs a dataset you are allowed to use before data-backed pages or research scripts can reproduce the results in the reports.
+The code is in GitHub; the market data is stored separately from the code. The local `data/` folder is ignored by Git. The hosted read-only API retrieves its historical NIFTY research files from the Hugging Face dataset configured in Render. Local files take precedence during development. This dataset carries the source's CC-BY-NC-4.0 restrictions and is not licensed for commercial use.
 
 The current options history contains candle close marks, not historical bid/ask quotes. Treat those closes as indicative prices. The project does not have the quote data needed to describe historical strategy results as executable fills. Paper trading is virtual-only and needs a licensed provider to supply current data; none is configured by default.
 
@@ -83,6 +83,10 @@ data/          Local source data and generated research outputs (not in Git)
 ```
 
 The dashboard uses saved outputs; it does not refit expensive models on every page load. To reproduce research, first place appropriately licensed source data in the expected local folders, then use the relevant scripts or dashboard workflow. Some reports describe limited or indicative samples, so check their methodology and sample-size notes before interpreting a result.
+
+## Hosted historical data
+
+Render reads named files on demand from `lokesh7722/volatilitylab-data` using the Hugging Face Hub cache. It does not download the whole archive for a dashboard request. Local files take precedence during development. The dataset contains cleaned NIFTY expiry partitions, spot Parquet, saved features and a manifest. To use a private dataset, set `VOLATILITYLAB_HF_DATASET_ID` and `HF_TOKEN` in the backend environment only. Public access needs only the dataset ID. Render Free has no persistent disk, so cached files are downloaded again after restart or sleep. See [DEPLOYMENT.md](DEPLOYMENT.md) for upload and verification steps.
 
 ## Research and safety notes
 

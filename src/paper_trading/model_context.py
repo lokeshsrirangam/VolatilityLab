@@ -14,6 +14,7 @@ from src.models.garch_model import fit_garch
 from src.models.egarch_model import fit_egarch
 from src.models.ml.volatility_models import FEATURE_COLUMNS, load_ml_inputs, make_estimator
 from src.features.build_features import calculate_features
+from backend.app.services.dataset_files import get_dataset_file
 
 
 class FreshModelContextProvider:
@@ -43,11 +44,13 @@ class FreshModelContextProvider:
 
     def refresh_completed_session_features(self):
         """Rebuild the existing feature file atomically when raw spot is newer."""
-        if not self.raw_spot_file.exists():
+        raw_source = self.raw_spot_file if self.raw_spot_file.exists() else get_dataset_file("data/raw/spot/nifty_50_daily.csv")
+        feature_source = self.feature_file if self.feature_file.exists() else get_dataset_file("data/features/nifty_features.csv")
+        if not raw_source:
             return False
-        if self.feature_file.exists() and self.raw_spot_file.stat().st_mtime_ns <= self.feature_file.stat().st_mtime_ns:
+        if feature_source and raw_source.stat().st_mtime_ns <= feature_source.stat().st_mtime_ns:
             return False
-        raw = pd.read_csv(self.raw_spot_file, index_col=0, parse_dates=True)
+        raw = pd.read_csv(raw_source, index_col=0, parse_dates=True)
         index = pd.DatetimeIndex(raw.index)
         if index.isna().any() or index.duplicated().any() or not index.is_monotonic_increasing:
             raise ValueError("Raw NIFTY spot session dates must be valid, unique, and chronological")
@@ -71,9 +74,10 @@ class FreshModelContextProvider:
 
     def _build(self, snapshot):
         self.refresh_completed_session_features()
-        if not self.feature_file.exists():
+        feature_source = self.feature_file if self.feature_file.exists() else get_dataset_file("data/features/nifty_features.csv")
+        if not feature_source:
             raise FileNotFoundError(f"Existing NIFTY features not found: {self.feature_file}")
-        frame = pd.read_csv(self.feature_file, parse_dates=["Date"])
+        frame = pd.read_csv(feature_source, parse_dates=["Date"])
         needed = {"Date", "Close", "log_return", "High", "Low", "Volume"}
         if missing := needed - set(frame.columns):
             raise ValueError(f"Existing NIFTY feature file is missing {sorted(missing)}")
@@ -184,7 +188,7 @@ class FreshModelContextProvider:
             "historical_feature_date": str(hist.Date.max().date()),
             "training_cutoff_date": str(hist.Date.max().date()),
             "model_version": "GARCH(1,1)/EGARCH(1,1)/XGBoost-project-config-v1",
-            "data_provenance": str(self.feature_file),
+            "data_provenance": str(feature_source),
             "feature_formula_version": "build_features.calculate_features-v1",
             "current_partial_return_pct": float(current_return * 100),
             "realized_volatility_20d_pct": current_rv20,

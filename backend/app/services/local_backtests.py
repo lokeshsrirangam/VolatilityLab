@@ -6,6 +6,7 @@ import pandas as pd
 
 from src.backtesting.historical_strategy_backtest import STRATEGIES, run_backtest, get_local_backtest
 from .local_parquet_data import ROOT, load_local_parquet
+from .dataset_files import get_dataset_file
 import pandas as pd
 
 LOCAL_OUTPUT_ROOT=ROOT/"data/processed/local_backtests"
@@ -24,8 +25,8 @@ def prepare_local(config):
 
 def local_forecast_data():
     """Read materialized prior-origin forecast columns only; no refitting occurs."""
-    path=ROOT/"data/features/volatility_forecast_comparison.csv"
-    if not path.is_file():raise ValueError("Saved project volatility forecasts are unavailable")
+    path=get_dataset_file("data/features/volatility_forecast_comparison.csv")
+    if not path:raise ValueError("Saved project volatility forecasts are unavailable")
     frame=pd.read_csv(path)
     needed={"model","forecast_date","horizon_days","forecast_volatility"}
     if not needed.issubset(frame):raise ValueError("Saved forecast comparison file lacks required origin/model/horizon columns")
