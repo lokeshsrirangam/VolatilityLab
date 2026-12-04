@@ -1,7 +1,7 @@
 # VolatilityLab Cloud Deployment Report
 
 **Verification date:** 2026-12-04  
-**Code revision deployed to Render:** `17ebdda3da6bc45b4689d181254952e67d44b407`
+**Code revision deployed to Render:** `0b846c5` (cloud deployment report and strict-JSON backtest fix)
 
 ## Public services
 
@@ -27,7 +27,7 @@ The backend retrieves named files from the Hugging Face repository on demand and
 
 ## Backtest verification
 
-The seven-strategy historical backtesting routes use the existing backtest engine and filtered local Parquet adapter. A real-data `POST /api/backtests/local-runs` verification against the project's existing 2021-05-24 through 2021-06-03 options/spot history returned HTTP 200 and one completed long-call trade. The result is labeled `INDICATIVE_HISTORICAL_MARK`; its close-based P&L is not an executable result. Undefined metrics such as Sharpe on short samples are returned as JSON `null` rather than invalid `NaN` values.
+The seven-strategy historical backtesting routes use the existing backtest engine and filtered Parquet adapter. A local real-data smoke test and a separate hosted `POST /api/backtests/local-runs` both completed against the existing 2021-05-24 through 2021-06-03 options/spot history: each returned HTTP 200 with one completed long-call trade. The hosted result reports net indicative P&L of 10.60 in the configured units, and returns undefined Sharpe as JSON `null` for this short sample. It is labeled `INDICATIVE_HISTORICAL_MARK`; this is not executable P&L and does not establish strategy performance.
 
 This one-trade smoke test does not establish strategy performance. More observations and genuine historical bid/ask quotes are required for a defensible executable backtest. No bid/ask prices were created or inferred.
 
@@ -37,7 +37,8 @@ This one-trade smoke test does not establish strategy performance. More observat
 - Frontend tests: **12 passed** across 3 files.
 - Frontend production build: **succeeded**. Vite still reports its existing large Plotly bundle warning.
 - Focused adapter and backtest tests: **11 passed**.
-- Live HTTP checks returned 200 for health, data status, overview, NIFTY prices, options filters/chain/IV/term structure, volatility forecasts/comparison/regimes/regime models, alpha summary, portfolio risk/allocation/optimization, data quality, local backtest data catalog, paper status, and OpenAPI documentation. NIFTY prices, forecasts and regimes returned 100 records each with valid query limits.
+- Vercel root HTML, JavaScript and CSS assets returned HTTP 200. Its `/api/health` rewrite returned HTTP 200.
+- Live Render HTTP checks returned 200 for health, data status, overview, NIFTY prices, options filters/chain/IV/term structure, volatility forecasts/comparison/regimes/regime models, alpha summary, portfolio risk/allocation/optimization, data quality, local backtest data catalog, paper status, and OpenAPI documentation. NIFTY prices, forecasts and regimes returned 100 records each with valid query limits. The hosted historical backtest POST also returned 200 after the JSON fix deployed.
 - The Render service temporarily returned 502 during its restart; it recovered, and health/data-status subsequently returned 200. A browser refresh during that restart also exposed the transient 502; the health rewrite now returns 200.
 - Render marks deployment `17ebdda` successful. No paid upgrade was enabled.
 
