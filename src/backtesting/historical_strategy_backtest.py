@@ -10,6 +10,7 @@ from bisect import bisect_left
 from pathlib import Path
 from uuid import UUID, uuid4
 import json
+import math
 
 import numpy as np
 import pandas as pd
@@ -26,6 +27,19 @@ SIGNALS = ("always", "momentum_up", "momentum_down", "iv_rich_vs_realized", "iv_
            "forecast_vol_above_iv", "forecast_vol_below_iv", "high_volatility_regime",
            "low_volatility_regime", "put_skew_rich", "call_skew_rich")
 EXECUTION_MODES = ("indicative_close", "executable_quotes")
+
+
+def _json_safe(value):
+    """Replace non-finite metric values with JSON null for strict API clients."""
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, (float, np.floating)):
+        return float(value) if math.isfinite(float(value)) else None
+    if isinstance(value, np.integer):
+        return int(value)
+    return value
 
 
 def strategy_catalog():
@@ -454,6 +468,7 @@ def run_backtest(options_dataset_id, underlying_dataset_id, config, *, options_d
         metrics["cagr"]=float((final_daily_equity/capital)**(1/years)-1) if years>0 and final_daily_equity>0 else np.nan
     else:
         metrics.update({"daily_annualized_volatility":np.nan,"sharpe_ratio":np.nan,"sortino_ratio":np.nan,"cagr":np.nan})
+    metrics = _json_safe(metrics)
     run_id=str(uuid4())
     folder=(Path(output_root)/run_id) if output_root is not None else (_dir(options_dataset_id)/"research_runs"/"backtests"/run_id)
     folder.mkdir(parents=True,exist_ok=False)

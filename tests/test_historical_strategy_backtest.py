@@ -26,6 +26,12 @@ def test_date_only_expiry_uses_configured_local_close():
     assert value==pd.Timestamp("2024-01-12 10:00:00",tz="UTC")
 
 
+def test_backtest_metrics_replace_non_finite_values_with_json_null():
+    assert engine._json_safe({"undefined":float("nan"),"infinite":float("inf"),"nested":[float("-inf")]}) == {
+        "undefined":None,"infinite":None,"nested":[None]
+    }
+
+
 def _synthetic_workspace():
     dates=pd.date_range("2024-01-02",periods=6,freq="B",tz="UTC")
     day_close=[100,101,99,102,103,100]

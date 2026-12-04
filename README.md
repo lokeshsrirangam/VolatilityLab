@@ -69,6 +69,11 @@ npm run build
 
 The production dashboard is served by Vercel and its FastAPI endpoints by Render. Deployment settings, health checks, and the Render free-tier data-persistence limits are documented in [DEPLOYMENT.md](DEPLOYMENT.md).
 
+- Dashboard: [volatilitylab.vercel.app](https://volatilitylab.vercel.app)
+- Backend API: [volatilitylab-api-z9lj.onrender.com](https://volatilitylab-api-z9lj.onrender.com)
+- API documentation: [Interactive API docs](https://volatilitylab-api-z9lj.onrender.com/docs)
+- Historical research dataset: [Hugging Face dataset](https://huggingface.co/datasets/lokesh7722/volatilitylab-data)
+
 ## Where things live
 
 ```text
