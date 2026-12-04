@@ -1,7 +1,7 @@
 # VolatilityLab Cloud Deployment Report
 
 **Verification date:** 2026-12-04  
-**Code revision deployed to Render:** `0b846c5` (cloud deployment report and strict-JSON backtest fix)
+**Latest code revision pushed and live on Render:** `f62cefb` — Reduce hosted dashboard memory usage
 
 ## Public services
 
@@ -13,56 +13,64 @@
 
 ## Historical data uploaded
 
-The public Hugging Face repository contains **165 files** totaling **721,078,558 bytes (about 687.67 MiB)**. This includes 84 Parquet files totaling 584,621,759 bytes: 83 cleaned options-expiry partitions and one NIFTY spot file. The remaining files are the manifest, saved feature outputs, reports and supporting metadata required by the hosted application.
+The public Hugging Face repository contains **165 files** totaling **721,078,558 bytes (about 687.67 MiB)**. This includes 84 Parquet files totaling 584,621,759 bytes: 83 cleaned options-expiry partitions and one NIFTY spot file. The remaining files are the manifest, saved feature outputs, reports, and supporting metadata used by the hosted application.
 
-The remote manifest enumerates all 83 expiry partitions. Two actual remote Parquet downloads were opened and schema-checked: the 2021-05-27 options partition (333,365 rows) and `data/raw/index/NIFTY.parquet` (486,050 rows). The dataset card and the backend status identify the inherited **CC-BY-NC-4.0** license; the data is not cleared for commercial use.
+The remote manifest enumerates all 83 expiry partitions. Two remote Parquet downloads were opened and schema-checked: the 2021-05-27 options partition (333,365 rows) and `data/raw/index/NIFTY.parquet` (486,050 rows). The dataset card and backend status identify the inherited **CC-BY-NC-4.0** license; this data is not cleared for commercial use.
 
 No `.env`, credentials, virtual environment, cache, or unrelated private user files were uploaded. Original local raw data was preserved. Render uses the public dataset ID, so no Hugging Face access token is required in its environment.
 
-## Deployment and data access
+## Hosting and data access
 
-The Vercel frontend is connected to the Render API. Render is connected to the GitHub `main` branch and its latest deployment for revision `17ebdda` is marked successful. The Render environment sets the Hugging Face dataset ID and Python 3.12.14. The dataset manifest was readable by the deployed API and reported 83 options partitions. The Vercel `/api/health` route returned HTTP 200 and reported historical data configured and trading disabled.
+Vercel serves the React/Vite frontend and proxies `/api/*` to the Render FastAPI backend. Render is connected to the GitHub `main` branch; its free web service now marks `f62cefb` live. The public dataset ID and Python 3.12.14 are configured on Render. No paid upgrade was enabled.
 
-The backend retrieves named files from the Hugging Face repository on demand and caches them under `/tmp/volatilitylab-dataset-cache`. It does not need to fetch all 165 files to serve a single request. Render Free has ephemeral storage: the cache is lost on restart or sleep, so a later request may download files again and can be slow. Cold starts or restarts can briefly return 502 while Render wakes or replaces the process; retry after the service is live.
+The backend fetches named files from Hugging Face on demand into `/tmp/volatilitylab-dataset-cache`; it does not download all 165 files for a single request. Render Free storage is ephemeral, so a restart or sleep clears the cache and the first request may be slower. Render also suspends idle services, which can add a cold-start delay.
+
+## Memory issue fixed
+
+Render events showed repeated free-instance restarts after the backend exceeded its 512 MB memory limit. The dashboard API had cached up to eight full CSV tables in memory; the options snapshot and IV analytics files are approximately 55 MB and 38 MB on disk before parsing.
+
+Revision `f62cefb` removes that unbounded table retention and reads the large options CSVs in 4,096-row chunks, selecting only the columns used by each endpoint. Overview counts and option filter menus are aggregated chunk by chunk. Targeted tests cover chunk filtering and summary counts.
+
+The Render dashboard marked `f62cefb` live at 2:32 PM. After that rollout, direct Render checks and Vercel proxy checks returned HTTP 200 for health, overview, option filters, a filtered chain, a filtered IV query, saved volatility forecasts, portfolio risk, the local backtest data catalog, and paper status. The overview reported 93,058 saved indicative snapshots, 80,269 valid IV/Greek rows, and 82 expiries. No later OOM event was shown in the inspected event list. This is a successful smoke check, not a guarantee against every future free-tier memory restart.
 
 ## Backtest verification
 
-The seven-strategy historical backtesting routes use the existing backtest engine and filtered Parquet adapter. A local real-data smoke test and a separate hosted `POST /api/backtests/local-runs` both completed against the existing 2021-05-24 through 2021-06-03 options/spot history: each returned HTTP 200 with one completed long-call trade. The hosted result reports net indicative P&L of 10.60 in the configured units, and returns undefined Sharpe as JSON `null` for this short sample. It is labeled `INDICATIVE_HISTORICAL_MARK`; this is not executable P&L and does not establish strategy performance.
+The existing historical backtesting routes use the project's filtered Parquet adapter. A local real-data smoke test and a hosted `POST /api/backtests/local-runs` completed against existing 2021-05-24 through 2021-06-03 options/spot history; each returned HTTP 200 with one completed long-call trade. The hosted result reports net indicative P&L of 10.60 in the configured units and an undefined Sharpe serialized as JSON `null` for this short sample. It is labeled `INDICATIVE_HISTORICAL_MARK`; it is not executable P&L and does not establish strategy performance.
 
-This one-trade smoke test does not establish strategy performance. More observations and genuine historical bid/ask quotes are required for a defensible executable backtest. No bid/ask prices were created or inferred.
+No bid/ask prices were created or inferred. Executable historical options backtesting remains blocked until genuine historical quotes and contract specifications are available.
 
-## Validation run
+## Validation
 
-- Backend suite: **101 passed**, with 4 existing NumPy timedelta deprecation warnings.
+- Backend suite: **102 passed**, with 4 existing NumPy timedelta deprecation warnings.
 - Frontend tests: **12 passed** across 3 files.
-- Frontend production build: **succeeded**. Vite still reports its existing large Plotly bundle warning.
-- Focused adapter and backtest tests: **11 passed**.
-- Vercel root HTML, JavaScript and CSS assets returned HTTP 200. Its `/api/health` rewrite returned HTTP 200.
-- Live Render HTTP checks returned 200 for health, data status, overview, NIFTY prices, options filters/chain/IV/term structure, volatility forecasts/comparison/regimes/regime models, alpha summary, portfolio risk/allocation/optimization, data quality, local backtest data catalog, paper status, and OpenAPI documentation. NIFTY prices, forecasts and regimes returned 100 records each with valid query limits. The hosted historical backtest POST also returned 200 after the JSON fix deployed.
-- The Render service temporarily returned 502 during its restart; it recovered, and health/data-status subsequently returned 200. A browser refresh during that restart also exposed the transient 502; the health rewrite now returns 200.
-- Render marks deployment `17ebdda` successful. No paid upgrade was enabled.
+- Frontend production build: **succeeded**; Vite reports the existing large Plotly bundle warning.
+- Targeted dashboard/data-adapter tests: **19 passed**.
+- Live Vercel root returned HTTP 200 and served the app shell. Through Vercel rewrites, `/api/health`, `/api/overview`, and a filtered options chain returned HTTP 200.
+- Live Render smoke checks after `f62cefb` returned HTTP 200 for health, overview, options filters, filtered options chain and IV, one-session forecasts, portfolio risk, local backtest data, and paper status.
+- Hugging Face remote files and Parquet schemas were verified as documented above. Earlier hosted historical backtest smoke test returned HTTP 200.
+- GitHub `main` contains `f62cefb`; Render marks that revision live. The README includes the public service links.
 
 ## Remaining limits
 
-- Historical options prices are candle close marks, not executable bid/ask quotes.
-- The dataset license is non-commercial (CC-BY-NC-4.0); check attribution and source terms before redistribution or use beyond permitted research.
+- Options history contains candle-close marks, not executable bid/ask quotes. Historical strategy P&L is indicative only.
+- The data license is non-commercial (CC-BY-NC-4.0); follow attribution and source terms and do not treat this as commercial-use clearance.
 - Render Free suspends idle services and has no persistent filesystem. Paper-trading records stored on the instance are not durable. Paper trading remains virtual-only; no market-data provider is configured and no real-order path is enabled.
-- Some model/strategy panels can be limited by historical overlap, available samples, or saved outputs; empty or unsupported results should not be interpreted as model success.
+- Some model and strategy panels are constrained by historical overlap, sample size, or saved outputs; empty or unsupported results are not evidence of model success.
 - A large Plotly client bundle remains in the frontend build.
 
 ## Reproduction
 
-Run backend checks from the project root:
+From the project root:
 
 ```bash
-.venv/bin/python -m pytest -p no:cacheprovider -q
+PYTHONPATH=. .venv/bin/pytest -p no:cacheprovider -q
 ```
 
-Run frontend checks from `frontend/`:
+From `frontend/`:
 
 ```bash
 npm test
 npm run build
 ```
 
-For a real-data local indicative smoke run, start the API with the hosted dataset ID configured (or place the existing project data locally), then use the dashboard's **Strategy Backtesting** view and clearly label the output as indicative close-mark research.
+For a local indicative backtest, configure the hosted dataset ID or use the existing local datasets, run the API, then use **Strategy Backtesting**. Interpret close-based outputs as indicative research only.
